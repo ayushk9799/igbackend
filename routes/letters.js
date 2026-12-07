@@ -9,6 +9,7 @@ import {
     LETTER_BIRDS,
     LetterError,
     MAX_LETTERS_IN_FLIGHT_PER_SENDER,
+    approximateLetterPoint,
     buildLetterRoute,
     computeDeliverAt,
     getBird,
@@ -93,11 +94,60 @@ const loadCouplePoints = async (userId, partnerId) => {
     return { user, partner };
 };
 
+const findLetterPin = (couple, userId) => (
+    (couple?.letterPins || []).find((pin) => idOf(pin.userId) === String(userId)) || null
+);
+
+// Where a partner is for Letters: their real shared city, else a pinned city.
+// source is seen from the viewer: shared, pinned_by_you or pinned_by_partner.
+const resolveLetterPoint = (user, couple, userId, viewerId) => {
+    const shared = toCityPoint(user);
+    if (shared) return { point: shared, source: 'shared' };
+    const pin = findLetterPin(couple, userId);
+    const point = approximateLetterPoint(pin);
+    if (!point) return { point: null, source: null, pin: null };
+    return { point, source: idOf(pin.setBy) === String(viewerId) ? 'pinned_by_you' : 'pinned_by_partner', pin };
+};
+
+// A real shared location replaces any pin, so a later "stop sharing" doesn't bring an old guess back.
+const dropReplacedPins = (couple, usersById) => {
+    const pins = couple?.letterPins || [];
+    const kept = pins.filter((pin) => !toCityPoint(usersById[idOf(pin.userId)]));
+    if (kept.length === pins.length) return pins;
+    runInBackground(() => Couple.updateOne({ _id: couple._id }, { $set: { letterPins: kept } }), 'Drop replaced letter pins');
+    return kept;
+};
+
+const toLetterPin = (userId, point, setBy, source, now) => ({
+    userId,
+    latitude: point.latitude,
+    longitude: point.longitude,
+    setBy,
+    source: source === 'device' ? 'device' : 'pin',
+    updatedAt: now,
+});
+
+// The sender may pin either city, but never replaces a city the partner chose for themselves.
+const rememberLetterPins = (pins, { userId, partnerId, now, senderPin, senderPinSource, recipientPin }) => {
+    let next = pins;
+    const replace = (ownerId, point, source) => {
+        next = [
+            ...next.filter((pin) => idOf(pin.userId) !== String(ownerId)),
+            toLetterPin(ownerId, point, userId, source, now),
+        ];
+    };
+    if (senderPin) replace(userId, senderPin, senderPinSource);
+    const partnerPin = findLetterPin({ letterPins: pins }, partnerId);
+    const partnerChoseOwn = partnerPin && idOf(partnerPin.setBy) === String(partnerId);
+    if (recipientPin && !partnerChoseOwn) replace(partnerId, recipientPin, 'pin');
+    return next;
+};
+
 // A bird sent before both partners had a location flies a decorative path. Once the missing
 // end is known, give the birds still in the air the real route. The spot a letter was sent
 // from never changes.
 const backfillDecorativeRoutes = async (couple, userId, partnerId) => {
-    const pending = await Letter.find({ coupleId: couple._id, status: 'flying', 'route.isDecorative': true })
+    const pending = await Letter.find({ coupleId: couple._id, status: 'flying', 'route.isDecorative': true, 'route.perLetterLocation': { $ne: true } })
         .select('senderId route')
         .lean();
     if (!pending.length) return;
@@ -143,17 +193,23 @@ router.get('/birds', handle(async (req, res) => {
 // letter exists. A point is null when that partner isn't sharing a location.
 router.get('/map', handle(async (req, res) => {
     const userId = req.auth.userId;
-    const { partnerId } = await loadCoupleContext(userId);
+    const { couple, partnerId } = await loadCoupleContext(userId);
     const { user, partner } = await loadCouplePoints(userId, partnerId);
-    const you = toCityPoint(user);
-    const partnerPoint = toCityPoint(partner);
-    // Tells the app which location card to show.
+    const letterPins = dropReplacedPins(couple, { [String(userId)]: user, [partnerId]: partner });
+    const pinned = { ...couple, letterPins };
+    const yours = resolveLetterPoint(user, pinned, userId, userId);
+    const theirs = resolveLetterPoint(partner, pinned, partnerId, userId);
+    const you = yours.point;
+    const partnerPoint = theirs.point;
+    // Tells the app which location card to show; a pinned city counts as known.
     const reason = !you ? 'you_not_sharing' : !partnerPoint ? 'partner_not_sharing' : 'ok';
     res.json({
         success: true,
         data: {
             you,
             partner: partnerPoint,
+            youSource: yours.source,
+            partnerSource: theirs.source,
             distanceKm: you && partnerPoint ? Math.round(haversineKm(you, partnerPoint)) : null,
             reason,
         },
@@ -238,8 +294,24 @@ router.post('/', handle(async (req, res) => {
     const { couple, partnerId } = await loadCoupleContext(userId);
     const [sender, recipient] = await Promise.all([User.findById(userId), User.findById(partnerId)]);
     if (!sender || !recipient) throw new LetterError(404, 'user_not_found', 'User not found');
-    // Where the sender's phone was when they pressed Send: the bird starts here.
-    const sentFrom = parseLetterLocation(req.body?.location);
+    // A letter can use a saved, device-provided, or manually chosen starting point.
+    const letterPins = dropReplacedPins(couple, { [String(userId)]: sender, [partnerId]: recipient });
+    const pinned = { ...(couple.toObject?.() ?? couple), letterPins };
+    const senderPoint = resolveLetterPoint(sender, pinned, userId, userId);
+    const recipientPoint = resolveLetterPoint(recipient, pinned, partnerId, userId);
+    const originChoice = req.body?.originForLetter;
+    const perLetterLocation = originChoice !== undefined;
+    // 'shared' means wherever the map already puts the sender, pinned cities included.
+    const origin = approximateLetterPoint(originChoice === 'shared' ? senderPoint.point : originChoice);
+    if (perLetterLocation && originChoice !== 'shared' && originChoice !== null && !origin) {
+        throw new LetterError(400, 'invalid_origin', 'Choose a valid starting location');
+    }
+    const destinationChoice = req.body?.destinationForLetter;
+    const destinationPin = approximateLetterPoint(destinationChoice);
+    if (destinationChoice != null && !destinationPin) {
+        throw new LetterError(400, 'invalid_destination', 'Choose a valid destination');
+    }
+    const sentFrom = perLetterLocation ? null : parseLetterLocation(req.body?.location);
 
     if (bird.premium) {
         const premium = await letterDeps.getCouplePremiumStatus(sender);
@@ -265,7 +337,14 @@ router.post('/', handle(async (req, res) => {
         status: 'flying',
         sentAt,
         deliverAt: computeDeliverAt(bird.id, sentAt),
-        route: buildLetterRoute(sender, recipient, sentFrom),
+        destinationPin: recipientPoint.source === 'shared' ? null : (destinationPin || recipientPoint.point),
+        route: perLetterLocation
+            ? {
+                ...buildLetterRoute(null, null, origin),
+                perLetterLocation: true,
+                originIsManual: originChoice?.source === 'pin',
+            }
+            : buildLetterRoute(sender, recipient, sentFrom),
     });
 
     // Also keep it as the sender's location, so the map shows them where they really are.
@@ -274,6 +353,17 @@ router.post('/', handle(async (req, res) => {
             { _id: userId },
             { $set: { location: sentFrom, locationSharingEnabled: true, locationUpdatedAt: sentAt } },
         ), 'Save sender location');
+    }
+
+    // Remember cities chosen for this letter, so neither partner is asked again.
+    const nextPins = rememberLetterPins(letterPins, {
+        userId, partnerId, now: sentAt,
+        senderPin: originChoice && typeof originChoice === 'object' && senderPoint.source !== 'shared' ? origin : null,
+        senderPinSource: originChoice?.source === 'pin' ? 'pin' : 'device',
+        recipientPin: recipientPoint.source !== 'shared' ? destinationPin : null,
+    });
+    if (nextPins !== letterPins) {
+        runInBackground(() => Couple.updateOne({ _id: couple._id }, { $set: { letterPins: nextPins } }), 'Save letter pins');
     }
 
     runInBackground(() => letterDeps.notifyLetterSent(letter), 'Sent notification');

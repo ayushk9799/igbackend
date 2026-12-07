@@ -118,6 +118,85 @@ test('the recipient cannot read a letter before it lands', () => {
     assert.equal(serializeLetter(delivered, recipientId, NOW).body, delivered.body);
 });
 
+test('letter-only location choices are approximate and never enable profile sharing', async () => {
+    const handler = getHandler('POST', '/');
+    const saved = [];
+    let profileUpdates = 0;
+    await withStubs([
+        [Couple, 'findByPartner', async () => couple],
+        [User, 'findById', async (id) => ({ _id: id, locationSharingEnabled: true, location: { latitude: 12.9716, longitude: 77.5946 } })],
+        [User, 'updateOne', async () => { profileUpdates += 1; }],
+        [Letter, 'countDocuments', async () => 0],
+        [Letter, 'create', async (doc) => { saved.push(doc); return makeLetter(doc); }],
+        [letterDeps, 'now', () => NOW],
+        [letterDeps, 'notifyLetterSent', async () => {}],
+    ], async () => {
+        for (const originForLetter of [null, { latitude: 28.614, longitude: 77.209 }, 'shared']) {
+            const res = makeResponse();
+            await handler({ auth: { userId: senderId }, body: { body: 'Hello', bird: 'pigeon', originForLetter } }, res);
+            assert.equal(res.statusCode, 201);
+            assert.equal(res.body.data.letter.route.perLetterLocation, true);
+        }
+        await flush();
+    });
+    assert.deepEqual(saved.map(letter => letter.route.from), [null, { latitude: 28.6, longitude: 77.2 }, { latitude: 13, longitude: 77.6 }]);
+    assert.equal(profileUpdates, 0);
+});
+
+test('POST / saves manual preview pins with the letter and prefers an already-shared destination', async () => {
+    const handler = getHandler('POST', '/');
+    const saved = [];
+    let recipientSharing = false;
+    let profileUpdates = 0;
+    await withStubs([
+        [Couple, 'findByPartner', async () => couple],
+        [User, 'findById', async (id) => ({ _id: id, locationSharingEnabled: id === recipientId && recipientSharing, location: { latitude: 12.97, longitude: 77.59 } })],
+        [User, 'updateOne', async () => { profileUpdates += 1; }],
+        [Couple, 'updateOne', async () => {}],
+        [Letter, 'countDocuments', async () => 0],
+        [Letter, 'create', async (doc) => { saved.push(doc); return makeLetter(doc); }],
+        [letterDeps, 'now', () => NOW],
+        [letterDeps, 'notifyLetterSent', async () => {}],
+    ], async () => {
+        const request = {
+            auth: { userId: senderId },
+            body: {
+                body: 'Hello', bird: 'pigeon',
+                originForLetter: { latitude: 28.614, longitude: 77.209, source: 'pin' },
+                destinationForLetter: { latitude: 19.076, longitude: 72.8777 },
+            },
+        };
+        const manual = makeResponse();
+        await handler(request, manual);
+        assert.equal(manual.statusCode, 201);
+        assert.equal(manual.body.data.letter.route.originIsManual, true);
+        assert.deepEqual(manual.body.data.letter.route.from, { latitude: 28.6, longitude: 77.2 });
+        assert.deepEqual(manual.body.data.letter.route.destinationPin, { latitude: 19.1, longitude: 72.9 });
+
+        recipientSharing = true;
+        const shared = makeResponse();
+        await handler(request, shared);
+        assert.equal(shared.statusCode, 201);
+        assert.equal(shared.body.data.letter.route.destinationPin, null);
+        assert.deepEqual(saved[0].deliverAt, saved[1].deliverAt);
+        await flush();
+        assert.equal(profileUpdates, 0);
+    });
+});
+
+test('a destination can be set at creation but cannot be replaced or cleared on a sent letter', () => {
+    const destinationPin = { latitude: 19.1, longitude: 72.9 };
+    const draft = new Letter(makeLetter({ destinationPin }));
+    assert.deepEqual(draft.destinationPin.toObject(), destinationPin);
+
+    const sent = Letter.hydrate(draft.toObject());
+    sent.destinationPin = { latitude: 28.6, longitude: 77.2 };
+    assert.deepEqual(sent.destinationPin.toObject(), destinationPin);
+    sent.destinationPin = null;
+    assert.deepEqual(sent.destinationPin.toObject(), destinationPin);
+    assert.equal(getHandler('PATCH', '/:id/destination'), undefined);
+});
+
 test('flight progress follows the clock between sentAt and deliverAt', () => {
     const letter = makeLetter();
     assert.equal(getFlightProgress(letter, NOW), 0);
@@ -340,7 +419,7 @@ test('GET /map returns each rounded city, and null for a partner who hides locat
         users[recipientId].locationSharingEnabled = false;
         const hidden = makeResponse();
         await handler({ auth: { userId: senderId } }, hidden);
-        assert.deepEqual(hidden.body.data, { you: { latitude: 28.61394, longitude: 77.20902 }, partner: null, distanceKm: null, reason: 'partner_not_sharing' });
+        assert.deepEqual(hidden.body.data, { you: { latitude: 28.61394, longitude: 77.20902 }, partner: null, youSource: 'shared', partnerSource: null, distanceKm: null, reason: 'partner_not_sharing' });
     });
 });
 
@@ -522,3 +601,131 @@ for (const failure of ['not accepted', 'throws']) {
         });
     });
 }
+
+const delhiPin = { latitude: 28.6, longitude: 77.2 };
+const mumbaiPin = { latitude: 19.1, longitude: 72.9 };
+const hiddenUser = (id) => ({ _id: id, locationSharingEnabled: false });
+
+test('POST / remembers both pinned cities on the couple without touching either profile', async () => {
+    const handler = getHandler('POST', '/');
+    const coupleUpdates = [];
+    let profileUpdates = 0;
+    await withStubs([
+        [Couple, 'findByPartner', async () => ({ ...couple, letterPins: [] })],
+        [Couple, 'updateOne', async (filter, update) => { coupleUpdates.push(update); }],
+        [User, 'findById', async (id) => hiddenUser(id)],
+        [User, 'updateOne', async () => { profileUpdates += 1; }],
+        [Letter, 'countDocuments', async () => 0],
+        [Letter, 'create', async (doc) => makeLetter(doc)],
+        [letterDeps, 'now', () => NOW],
+        [letterDeps, 'notifyLetterSent', async () => {}],
+    ], async () => {
+        const res = makeResponse();
+        await handler({
+            auth: { userId: senderId },
+            body: {
+                body: 'Hello', bird: 'pigeon',
+                originForLetter: { latitude: 28.614, longitude: 77.209, source: 'pin' },
+                destinationForLetter: { latitude: 19.076, longitude: 72.8777 },
+            },
+        }, res);
+        assert.equal(res.statusCode, 201);
+        await flush();
+    });
+    assert.equal(profileUpdates, 0);
+    assert.equal(coupleUpdates.length, 1);
+    const pins = coupleUpdates[0].$set.letterPins;
+    const pinOf = (id) => pins.find((pin) => String(pin.userId) === id);
+    assert.deepEqual({ latitude: pinOf(senderId).latitude, longitude: pinOf(senderId).longitude }, delhiPin);
+    assert.deepEqual({ latitude: pinOf(recipientId).latitude, longitude: pinOf(recipientId).longitude }, mumbaiPin);
+    assert.equal(String(pinOf(recipientId).setBy), senderId);
+});
+
+test('the partner sees cities pinned for them and can send without choosing anything', async () => {
+    const letterPins = [
+        { userId: senderId, ...delhiPin, setBy: senderId, source: 'pin' },
+        { userId: recipientId, ...mumbaiPin, setBy: senderId, source: 'pin' },
+    ];
+    const pinnedCouple = { ...couple, letterPins };
+    const findById = (id) => ({ select: () => ({ lean: async () => hiddenUser(id) }) });
+
+    await withStubs([
+        [Couple, 'findByPartner', async () => pinnedCouple],
+        [User, 'findById', findById],
+    ], async () => {
+        const res = makeResponse();
+        await getHandler('GET', '/map')({ auth: { userId: recipientId } }, res);
+        assert.deepEqual(res.body.data.you, mumbaiPin);
+        assert.deepEqual(res.body.data.partner, delhiPin);
+        assert.equal(res.body.data.youSource, 'pinned_by_partner');
+        assert.equal(res.body.data.partnerSource, 'pinned_by_partner');
+        assert.equal(res.body.data.reason, 'ok');
+    });
+
+    const saved = [];
+    await withStubs([
+        [Couple, 'findByPartner', async () => pinnedCouple],
+        [Couple, 'updateOne', async () => { throw new Error('nothing new to remember'); }],
+        [User, 'findById', async (id) => hiddenUser(id)],
+        [Letter, 'countDocuments', async () => 0],
+        [Letter, 'create', async (doc) => { saved.push(doc); return makeLetter(doc); }],
+        [letterDeps, 'now', () => NOW],
+        [letterDeps, 'notifyLetterSent', async () => {}],
+    ], async () => {
+        const res = makeResponse();
+        await getHandler('POST', '/')({
+            auth: { userId: recipientId },
+            body: { body: 'Hi back', bird: 'pigeon', originForLetter: 'shared', destinationForLetter: null },
+        }, res);
+        assert.equal(res.statusCode, 201);
+        await flush();
+    });
+    assert.deepEqual(saved[0].route.from, mumbaiPin);
+    assert.deepEqual(saved[0].destinationPin, delhiPin);
+});
+
+test('a partner pin never replaces a city someone chose for themselves', async () => {
+    const coupleUpdates = [];
+    await withStubs([
+        [Couple, 'findByPartner', async () => ({ ...couple, letterPins: [{ userId: recipientId, ...mumbaiPin, setBy: recipientId, source: 'device' }] })],
+        [Couple, 'updateOne', async (filter, update) => { coupleUpdates.push(update); }],
+        [User, 'findById', async (id) => hiddenUser(id)],
+        [Letter, 'countDocuments', async () => 0],
+        [Letter, 'create', async (doc) => makeLetter(doc)],
+        [letterDeps, 'now', () => NOW],
+        [letterDeps, 'notifyLetterSent', async () => {}],
+    ], async () => {
+        const res = makeResponse();
+        await getHandler('POST', '/')({
+            auth: { userId: senderId },
+            body: { body: 'Hello', bird: 'pigeon', originForLetter: null, destinationForLetter: { latitude: 12.97, longitude: 77.59 } },
+        }, res);
+        assert.equal(res.statusCode, 201);
+        await flush();
+    });
+    assert.equal(coupleUpdates.length, 0);
+});
+
+test('a real shared location wins over a pin and clears it', async () => {
+    const coupleUpdates = [];
+    const users = {
+        [senderId]: hiddenUser(senderId),
+        [recipientId]: { locationSharingEnabled: true, location: { latitude: 12.97159, longitude: 77.59456 } },
+    };
+    await withStubs([
+        [Couple, 'findByPartner', async () => ({ ...couple, letterPins: [
+            { userId: senderId, ...delhiPin, setBy: senderId },
+            { userId: recipientId, ...mumbaiPin, setBy: senderId },
+        ] })],
+        [Couple, 'updateOne', async (filter, update) => { coupleUpdates.push(update); }],
+        [User, 'findById', (id) => ({ select: () => ({ lean: async () => users[String(id)] }) })],
+    ], async () => {
+        const res = makeResponse();
+        await getHandler('GET', '/map')({ auth: { userId: senderId } }, res);
+        assert.deepEqual(res.body.data.partner, { latitude: 12.97159, longitude: 77.59456 });
+        assert.equal(res.body.data.partnerSource, 'shared');
+        assert.equal(res.body.data.youSource, 'pinned_by_you');
+        await flush();
+    });
+    assert.deepEqual(coupleUpdates[0].$set.letterPins.map((pin) => pin.userId), [senderId]);
+});

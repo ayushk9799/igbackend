@@ -51,6 +51,12 @@ export const parseLetterLocation = (value) => {
     return value && isValidPoint(latitude, longitude) ? { latitude, longitude } : null;
 };
 
+export const approximateLetterPoint = (value) => {
+    const { latitude, longitude } = value || {};
+    if (!isValidPoint(latitude, longitude)) return null;
+    return { latitude: Math.round(latitude * 10) / 10, longitude: Math.round(longitude * 10) / 10 };
+};
+
 export const toCityPoint = (user) => {
     const latitude = Number(user?.location?.latitude);
     const longitude = Number(user?.location?.longitude);
@@ -123,6 +129,9 @@ export const serializeLetter = (letter, viewerId, now = new Date()) => {
             to: letter.route?.to || null,
             distanceKm: letter.route?.distanceKm ?? null,
             isDecorative: letter.route?.isDecorative !== false,
+            perLetterLocation: letter.route?.perLetterLocation === true,
+            originIsManual: letter.route?.originIsManual === true,
+            destinationPin: letter.destinationPin || null,
         },
     };
 };

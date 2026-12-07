@@ -62,6 +62,7 @@ const letterSchema = new mongoose.Schema({
     deliveredAt: { type: Date, default: null },
     readAt: { type: Date, default: null },
     recalledAt: { type: Date, default: null },
+    destinationPin: { type: routePointSchema, default: null, immutable: true },
     route: {
         from: { type: routePointSchema, default: null },
         to: { type: routePointSchema, default: null },
@@ -69,6 +70,8 @@ const letterSchema = new mongoose.Schema({
         // True when either partner has no shared location, so the app draws
         // a decorative path instead of real cities.
         isDecorative: { type: Boolean, default: true },
+        perLetterLocation: { type: Boolean, default: false },
+        originIsManual: { type: Boolean, default: false },
     },
 }, {
     timestamps: true,

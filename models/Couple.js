@@ -10,6 +10,17 @@ const currentPhotoSchema = new mongoose.Schema({
     updatedAt: { type: Date },
 }, { _id: false });
 
+// A Letters city for one partner who hasn't shared a real location yet.
+// setBy is that partner, or the other partner who pinned it for them.
+const letterPinSchema = new mongoose.Schema({
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    latitude: { type: Number, required: true, min: -90, max: 90 },
+    longitude: { type: Number, required: true, min: -180, max: 180 },
+    setBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    source: { type: String, enum: ['pin', 'device'], default: 'pin' },
+    updatedAt: { type: Date },
+}, { _id: false });
+
 const coupleSchema = new mongoose.Schema({
     // Both partners (sorted by ID for consistent lookups)
     partner1: {
@@ -80,6 +91,11 @@ const coupleSchema = new mongoose.Schema({
     partner2CurrentPhoto: {
         type: currentPhotoSchema,
         default: undefined,
+    },
+    // Fallback cities for Letters. A partner's real shared location always wins.
+    letterPins: {
+        type: [letterPinSchema],
+        default: [],
     },
 }, {
     timestamps: true,
