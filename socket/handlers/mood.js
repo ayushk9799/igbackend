@@ -127,6 +127,7 @@ export const handleMoodRequest = async (socket, io) => {
 
         const hasUpdated = partner.currentMood && partner.currentMood.updatedAt;
         socket.emit('mood:partnerMood', {
+            partnerId: String(partnerId),
             mood: hasUpdated ? partner.currentMood : null,
             // Kept for backwards compatibility with older clients. Use the
             // active socket registry instead of the asynchronously persisted
