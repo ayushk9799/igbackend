@@ -122,7 +122,6 @@ export const serializeLetter = (letter, viewerId, now = new Date()) => {
         deliverAt: letter.deliverAt,
         deliveredAt: letter.deliveredAt || null,
         readAt: letter.readAt || null,
-        recalledAt: letter.recalledAt || null,
         progress: getFlightProgress(letter, now),
         route: {
             from: letter.route?.from || null,

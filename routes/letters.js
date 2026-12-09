@@ -1,7 +1,7 @@
 import express from 'express';
 import mongoose from 'mongoose';
 import Couple from '../models/Couple.js';
-import Letter, { LETTER_PAPER_IDS, LETTER_TEXT_SIZE_IDS } from '../models/Letter.js';
+import Letter, { LETTER_PAPER_IDS, LETTER_STATUSES, LETTER_TEXT_SIZE_IDS } from '../models/Letter.js';
 import User from '../models/User.js';
 import { requireAuth } from '../middleware/auth.js';
 import { getCouplePremiumStatus } from '../utils/couplePremium.js';
@@ -22,7 +22,6 @@ import {
 import { deliverDueLetters } from '../services/letters/delivery.js';
 import {
     notifyLetterRead,
-    notifyLetterRecalled,
     notifyLetterSent,
     notifyLocationNudge,
 } from '../services/letters/letterEvents.js';
@@ -36,7 +35,6 @@ export const letterDeps = {
     deliverDueLetters,
     notifyLetterSent,
     notifyLetterRead,
-    notifyLetterRecalled,
     notifyLocationNudge,
     now: () => new Date(),
 };
@@ -76,9 +74,8 @@ const loadCoupleContext = async (userId) => {
 const loadLetterForViewer = async (letterId, userId, couple) => {
     if (!isValidObjectId(letterId)) throw new LetterError(400, 'invalid_letter_id', 'Invalid letter id');
     const letter = await Letter.findOne({ _id: letterId, coupleId: couple._id });
-    const isSender = letter && idOf(letter.senderId) === String(userId);
-    // A recalled letter never reached the recipient, so it doesn't exist for them.
-    if (!letter || (letter.status === 'recalled' && !isSender)) {
+    // Letters left in a status the app no longer uses are treated as gone.
+    if (!letter || !LETTER_STATUSES.includes(letter.status)) {
         throw new LetterError(404, 'letter_not_found', 'Letter not found');
     }
     return letter;
@@ -372,23 +369,6 @@ router.post('/', handle(async (req, res) => {
         success: true,
         data: { letter: serializeLetter(letter, userId, sentAt), serverNow: sentAt.toISOString() },
     });
-}));
-
-router.post('/:id/recall', handle(async (req, res) => {
-    const userId = req.auth.userId;
-    if (!isValidObjectId(req.params.id)) throw new LetterError(400, 'invalid_letter_id', 'Invalid letter id');
-    const { couple } = await loadCoupleContext(userId);
-    const now = letterDeps.now();
-
-    const letter = await Letter.findOneAndUpdate(
-        { _id: req.params.id, coupleId: couple._id, senderId: userId, status: 'flying', deliverAt: { $gt: now } },
-        { $set: { status: 'recalled', recalledAt: now } },
-        { new: true },
-    );
-    if (!letter) throw new LetterError(409, 'cannot_recall', 'This bird has already landed');
-
-    letterDeps.notifyLetterRecalled(letter);
-    res.json({ success: true, data: { letter: serializeLetter(letter, userId, now) } });
 }));
 
 router.post('/:id/read', handle(async (req, res) => {

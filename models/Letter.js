@@ -1,11 +1,11 @@
 import mongoose from 'mongoose';
 
 export const LETTER_BIRD_IDS = Object.freeze(['penguin', 'pigeon', 'swallow', 'falcon']);
-export const LETTER_STATUSES = Object.freeze(['flying', 'delivered', 'recalled']);
+export const LETTER_STATUSES = Object.freeze(['flying', 'delivered']);
 export const LETTER_BODY_MAX_LENGTH = 1000;
 // How the letter looked when it was written, so it reads the same when opened. Mirrors the app's
 // paper and text-size choices; older letters have none and get the app's defaults.
-export const LETTER_PAPER_IDS = Object.freeze(['cream', 'white', 'blush', 'parchment']);
+export const LETTER_PAPER_IDS = Object.freeze(['cream', 'white', 'blush', 'parchment', 'daisies', 'together']);
 export const LETTER_TEXT_SIZE_IDS = Object.freeze(['small', 'medium', 'large']);
 
 // City-level points only (rounded before saving), never exact positions.
@@ -61,7 +61,6 @@ const letterSchema = new mongoose.Schema({
     deliverAt: { type: Date, required: true },
     deliveredAt: { type: Date, default: null },
     readAt: { type: Date, default: null },
-    recalledAt: { type: Date, default: null },
     destinationPin: { type: routePointSchema, default: null, immutable: true },
     route: {
         from: { type: routePointSchema, default: null },

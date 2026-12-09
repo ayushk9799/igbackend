@@ -96,10 +96,6 @@ export const notifyLetterRead = async (letter) => {
     return pushTo(letter.senderId, buildLetterReadNotification({ letter, readerName }));
 };
 
-export const notifyLetterRecalled = (letter) => {
-    emitLetterEvent(letter, 'recalled');
-};
-
 export const buildLocationNudgeNotification = ({ senderName }) => ({
     title: '🕊️ Watch your birds fly',
     body: `${senderName} wants to see the birds carrying your letters on the map. Turn on your location in Letters.`,

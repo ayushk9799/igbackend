@@ -308,22 +308,6 @@ test('POST / limits how many birds one sender can have in the sky', async () => 
     assert.equal(res.body.code, 'too_many_in_flight');
 });
 
-test('POST /:id/recall fails once the bird has landed', async () => {
-    const handler = getHandler('POST', '/:id/recall');
-    const res = makeResponse();
-
-    await withStubs([
-        [Couple, 'findByPartner', async () => couple],
-        [Letter, 'findOneAndUpdate', async () => null],
-        [letterDeps, 'now', () => NOW],
-    ], async () => {
-        await handler({ auth: { userId: senderId }, params: { id: new mongoose.Types.ObjectId().toString() } }, res);
-    });
-
-    assert.equal(res.statusCode, 409);
-    assert.equal(res.body.code, 'cannot_recall');
-});
-
 test('POST /:id/read tells the sender only on the first open', async () => {
     const handler = getHandler('POST', '/:id/read');
     const delivered = makeLetter({ status: 'delivered', deliveredAt: NOW });
@@ -356,20 +340,25 @@ test('POST /:id/read tells the sender only on the first open', async () => {
     assert.equal(readNotifications, 1);
 });
 
-test('GET /:id hides a recalled letter from the recipient', async () => {
+test('GET /:id treats a letter left in a retired status as gone', async () => {
     const handler = getHandler('GET', '/:id');
     const res = makeResponse();
-    const recalled = makeLetter({ status: 'recalled', recalledAt: NOW });
+    // Letters called back before that feature was removed still carry its status.
+    const recalled = makeLetter({ status: 'recalled' });
 
     await withStubs([
         [Couple, 'findByPartner', async () => couple],
         [Letter, 'findOne', async () => recalled],
         [letterDeps, 'now', () => NOW],
     ], async () => {
-        await handler({ auth: { userId: recipientId }, params: { id: String(recalled._id) } }, res);
+        await handler({ auth: { userId: senderId }, params: { id: String(recalled._id) } }, res);
     });
 
     assert.equal(res.statusCode, 404);
+});
+
+test('the recall endpoint is gone', () => {
+    assert.equal(getHandler('POST', '/:id/recall'), undefined);
 });
 
 test('deliverDueLetters flips each due letter once and notifies once', async () => {
